@@ -4,11 +4,9 @@ import pandas as pd
 import matplotlib.pyplot as plt
 import seaborn as sns
 import joblib
-
-from datetime import date
+import os
 from io import BytesIO
-
-# PDF libraries
+from datetime import date
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.platypus import (
@@ -27,33 +25,64 @@ st.set_page_config(
     layout="wide"
 )
 
+sns.set_theme(style="whitegrid")
+
 
 # =====================================================
-# LOAD DATA AND MODEL
+# LOAD DATA
 # =====================================================
 
 @st.cache_data
 def load_data():
     data = pd.read_csv("invoices.csv")
 
-    for col in ["issue_date", "due_date", "paid_date"]:
-        data[col] = pd.to_datetime(data[col], errors="coerce")
+    date_columns = ["issue_date", "due_date", "paid_date"]
+
+    for col in date_columns:
+        if col in data.columns:
+            data[col] = pd.to_datetime(data[col], errors="coerce")
 
     return data
 
 
 @st.cache_resource
 def load_model():
-    return joblib.load("invoice_risk_model.pkl")
+    if os.path.exists("invoice_risk_model.pkl"):
+        return joblib.load("invoice_risk_model.pkl")
+    return None
 
 
-df = load_data()
+try:
+    df = load_data()
+except Exception as e:
+    st.error(f"Unable to load invoices.csv: {e}")
+    st.stop()
+
+
 model = load_model()
 
 
 # =====================================================
-# COMMON CALCULATIONS
+# DATA PREPARATION
 # =====================================================
+
+required_columns = [
+    "invoice_id", "client", "issue_date", "due_date",
+    "paid_date", "subtotal", "tax_rate", "tax",
+    "total", "status", "days_late"
+]
+
+missing_columns = [c for c in required_columns if c not in df.columns]
+
+if missing_columns:
+    st.error(f"Missing required columns: {missing_columns}")
+    st.stop()
+
+
+df["total"] = pd.to_numeric(df["total"], errors="coerce").fillna(0)
+df["subtotal"] = pd.to_numeric(df["subtotal"], errors="coerce").fillna(0)
+df["tax_rate"] = pd.to_numeric(df["tax_rate"], errors="coerce").fillna(0)
+df["days_late"] = pd.to_numeric(df["days_late"], errors="coerce").fillna(0)
 
 total_invoices = len(df)
 
@@ -63,22 +92,24 @@ overdue_count = (df["status"] == "Overdue").sum()
 
 total_amount = df["total"].sum()
 
-collected = df.loc[
+collected_amount = df.loc[
     df["status"].isin(["Paid", "Paid late"]), "total"
 ].sum()
 
-outstanding = df.loc[
+outstanding_amount = df.loc[
     df["status"] == "Overdue", "total"
 ].sum()
 
+risk_count = late_count + overdue_count
+
 risk_rate = (
-    (late_count + overdue_count) / total_invoices * 100
+    risk_count / total_invoices * 100
     if total_invoices else 0
 )
 
 
 # =====================================================
-# CLIENT RISK CALCULATION
+# CLIENT RISK ANALYSIS DATA
 # =====================================================
 
 client_risk = df.groupby("client").agg(
@@ -89,22 +120,14 @@ client_risk = df.groupby("client").agg(
 ).reset_index()
 
 client_risk["risk_rate"] = (
-    (client_risk["late_payments"] +
-     client_risk["overdue_payments"]) /
-    client_risk["total_invoices"] * 100
+    (client_risk["late_payments"] + client_risk["overdue_payments"])
+    / client_risk["total_invoices"] * 100
 ).round(2)
 
-
-def risk_category(rate):
-    if rate >= 60:
-        return "High Risk"
-    elif rate >= 30:
-        return "Medium Risk"
-    return "Low Risk"
-
-
-client_risk["risk_category"] = (
-    client_risk["risk_rate"].apply(risk_category)
+client_risk["risk_category"] = client_risk["risk_rate"].apply(
+    lambda x: "High" if x >= 60
+    else "Medium" if x >= 30
+    else "Low"
 )
 
 
@@ -113,8 +136,6 @@ client_risk["risk_category"] = (
 # =====================================================
 
 st.sidebar.title("📊 Invoice Intelligence")
-
-st.sidebar.caption("Invoice Management & Payment Risk")
 
 page = st.sidebar.radio(
     "Navigation",
@@ -130,215 +151,259 @@ page = st.sidebar.radio(
 )
 
 st.sidebar.divider()
-st.sidebar.caption("Invoice Intelligence | ML Dashboard")
+st.sidebar.caption("Invoice Intelligence | Analytics & Risk Prediction")
 
 
 # =====================================================
-# PAGE 1: DASHBOARD
+# DASHBOARD
 # =====================================================
 
 if page == "Dashboard":
 
     st.title("📊 Invoice Intelligence Dashboard")
+    st.write("Monitor invoice performance, payments and business risk.")
 
-    st.write(
-        "Monitor invoice performance, payment collections "
-        "and outstanding balances."
-    )
+    # KPI CARDS
+    c1, c2, c3, c4 = st.columns(4)
 
-    col1, col2, col3, col4 = st.columns(4)
+    c1.metric("Total Invoices", f"{total_invoices:,}")
+    c2.metric("Total Invoice Value", f"₹{total_amount:,.2f}")
+    c3.metric("Collected Amount", f"₹{collected_amount:,.2f}")
+    c4.metric("Outstanding Amount", f"₹{outstanding_amount:,.2f}")
 
-    col1.metric("Total Invoices", total_invoices)
-    col2.metric("Paid Invoices", paid_count)
-    col3.metric("Late Payments", late_count)
-    col4.metric("Overdue Invoices", overdue_count)
+    c5, c6, c7, c8 = st.columns(4)
 
-    st.divider()
-
-    col1, col2, col3 = st.columns(3)
-
-    col1.metric("Total Invoice Value", f"₹{total_amount:,.2f}")
-    col2.metric("Total Collected", f"₹{collected:,.2f}")
-    col3.metric("Total Outstanding", f"₹{outstanding:,.2f}")
+    c5.metric("Paid Invoices", paid_count)
+    c6.metric("Paid Late", late_count)
+    c7.metric("Overdue Invoices", overdue_count)
+    c8.metric("Payment Risk Rate", f"{risk_rate:.2f}%")
 
     st.divider()
 
-    st.subheader("Payment Status Distribution")
+    # PAYMENT STATUS DISTRIBUTION
+    st.subheader("💳 Payment Status Distribution")
 
     status_counts = df["status"].value_counts()
 
-    fig, ax = plt.subplots(figsize=(8, 4))
-
-    sns.barplot(
-        x=status_counts.index,
-        y=status_counts.values,
-        ax=ax
+    fig, ax = plt.subplots(figsize=(7, 4))
+    status_counts.plot(
+        kind="pie",
+        autopct="%1.1f%%",
+        ax=ax,
+        startangle=90
     )
-
-    ax.set_xlabel("Payment Status")
-    ax.set_ylabel("Number of Invoices")
-    ax.set_title("Invoice Payment Status")
-
+    ax.set_ylabel("")
     st.pyplot(fig)
     plt.close(fig)
 
-    st.subheader("Invoice Amount Distribution")
+    # INVOICE AMOUNT DISTRIBUTION
+    st.subheader("💰 Invoice Amount Distribution")
 
-    fig, ax = plt.subplots(figsize=(8, 4))
-
+    fig, ax = plt.subplots(figsize=(9, 4))
     sns.histplot(
-        df["total"],
+        data=df,
+        x="total",
+        bins=20,
         kde=True,
         ax=ax
     )
-
-    ax.set_title("Invoice Amount Distribution")
-    ax.set_xlabel("Invoice Amount")
-
+    ax.set_xlabel("Invoice Amount (₹)")
+    ax.set_ylabel("Number of Invoices")
     st.pyplot(fig)
     plt.close(fig)
 
-    st.subheader("💡 Business Insights")
+    # MONTHLY INVOICE TRENDS
+    st.divider()
+    st.subheader("📈 Monthly Invoice Trends")
 
-    st.metric("Payment Risk Rate", f"{risk_rate:.2f}%")
+    monthly_df = df.dropna(subset=["issue_date"]).copy()
+
+    monthly_summary = monthly_df.set_index("issue_date").resample("MS").agg(
+        invoice_count=("invoice_id", "count"),
+        invoice_value=("total", "sum")
+    ).reset_index()
+
+    if not monthly_summary.empty:
+
+        fig, ax = plt.subplots(figsize=(10, 4))
+        sns.lineplot(
+            data=monthly_summary,
+            x="issue_date",
+            y="invoice_value",
+            marker="o",
+            ax=ax
+        )
+        ax.set_title("Monthly Invoice Value")
+        ax.set_xlabel("Month")
+        ax.set_ylabel("Invoice Value (₹)")
+        plt.xticks(rotation=45)
+        st.pyplot(fig)
+        plt.close(fig)
+
+        fig, ax = plt.subplots(figsize=(10, 4))
+        sns.barplot(
+            data=monthly_summary,
+            x="issue_date",
+            y="invoice_count",
+            ax=ax
+        )
+        ax.set_title("Monthly Invoice Count")
+        ax.set_xlabel("Month")
+        ax.set_ylabel("Number of Invoices")
+        plt.xticks(rotation=45)
+        st.pyplot(fig)
+        plt.close(fig)
+
+        st.subheader("Monthly Invoice Summary")
+        st.dataframe(monthly_summary, use_container_width=True)
+
+        monthly_download = monthly_summary.copy()
+        monthly_download["issue_date"] = (
+            monthly_download["issue_date"].dt.strftime("%B %Y")
+        )
+
+        monthly_download = monthly_download.rename(columns={
+            "issue_date": "Month",
+            "invoice_count": "Total Invoices",
+            "invoice_value": "Total Invoice Value"
+        })
+
+        st.download_button(
+            "⬇️ Download Monthly Report",
+            data=monthly_download.to_csv(index=False).encode("utf-8"),
+            file_name="monthly_invoice_report.csv",
+            mime="text/csv"
+        )
+
+    else:
+        st.info("No valid invoice dates available for monthly analysis.")
+
+    # BUSINESS INSIGHTS
+    st.divider()
+    st.subheader("💡 Business Insights")
 
     if risk_rate >= 30:
         st.warning(
-            "Payment risk is high. Consider improving payment follow-ups."
+            f"Payment risk is {risk_rate:.2f}%. "
+            "Review late and overdue invoices."
         )
     else:
-        st.success("Historical payment risk is relatively low.")
+        st.success("Payment risk is currently below 30%.")
+
+    st.info(f"Outstanding amount: ₹{outstanding_amount:,.2f}")
 
     if overdue_count > 0:
-        st.warning(
-            f"₹{outstanding:,.2f} remains outstanding "
-            f"across {overdue_count} overdue invoices."
-        )
-
-    st.subheader("Recent Invoice Records")
-
-    st.dataframe(
-        df.tail(10),
-        use_container_width=True
-    )
+        st.warning(f"{overdue_count} invoices currently have overdue status.")
+    else:
+        st.success("No overdue invoices found.")
 
 
 # =====================================================
-# PAGE 2: INVOICE RECORDS
+# INVOICE RECORDS
 # =====================================================
 
 elif page == "Invoice Records":
 
     st.title("📄 Invoice Records")
+    st.write("Search, filter and download invoice records.")
 
-    st.subheader("Search Invoice")
+    search_term = st.text_input("🔍 Search Invoice ID or Client")
 
-    search_term = st.text_input(
-        "Search by Invoice ID or Client Name",
-        placeholder="Example: INV-24001 or Redwood Print Shop"
-    )
+    col1, col2 = st.columns(2)
+
+    with col1:
+        client_options = ["All"] + sorted(
+            df["client"].dropna().unique().tolist()
+        )
+        selected_client = st.selectbox("Select Client", client_options)
+
+    with col2:
+        status_options = ["All"] + sorted(
+            df["status"].dropna().unique().tolist()
+        )
+        selected_status = st.selectbox("Payment Status", status_options)
 
     filtered_df = df.copy()
 
     if search_term:
+        search_text = search_term.lower()
         filtered_df = filtered_df[
-            filtered_df["invoice_id"].astype(str).str.contains(
-                search_term, case=False, na=False
-            ) |
-            filtered_df["client"].astype(str).str.contains(
-                search_term, case=False, na=False
+            filtered_df["invoice_id"].astype(str).str.lower().str.contains(
+                search_text, na=False
+            )
+            | filtered_df["client"].astype(str).str.lower().str.contains(
+                search_text, na=False
             )
         ]
 
-    st.subheader("Filter Invoice Records")
+    if selected_client != "All":
+        filtered_df = filtered_df[
+            filtered_df["client"] == selected_client
+        ]
 
-    col1, col2 = st.columns(2)
+    if selected_status != "All":
+        filtered_df = filtered_df[
+            filtered_df["status"] == selected_status
+        ]
 
-    clients = ["All Clients"] + sorted(
-        df["client"].dropna().unique().tolist()
-    )
-
-    statuses = ["All Statuses"] + sorted(
-        df["status"].dropna().unique().tolist()
-    )
-
-    with col1:
-        selected_client = st.selectbox(
-            "Select Client",
-            clients
-        )
-
-    with col2:
-        selected_status = st.selectbox(
-            "Select Payment Status",
-            statuses
-        )
-
+    # DATE FILTER
     valid_dates = df["issue_date"].dropna()
 
     if not valid_dates.empty:
+        min_date = valid_dates.min().date()
+        max_date = valid_dates.max().date()
 
         col1, col2 = st.columns(2)
 
         with col1:
             start_date = st.date_input(
-                "Start Date",
-                value=valid_dates.min().date()
+                "Issue Date From",
+                value=min_date,
+                min_value=min_date,
+                max_value=max_date
             )
 
         with col2:
             end_date = st.date_input(
-                "End Date",
-                value=valid_dates.max().date()
+                "Issue Date To",
+                value=max_date,
+                min_value=min_date,
+                max_value=max_date
             )
 
         if start_date > end_date:
             st.error("Start date cannot be after end date.")
-
         else:
-
-            if selected_client != "All Clients":
-                filtered_df = filtered_df[
-                    filtered_df["client"] == selected_client
-                ]
-
-            if selected_status != "All Statuses":
-                filtered_df = filtered_df[
-                    filtered_df["status"] == selected_status
-                ]
-
             filtered_df = filtered_df[
-                (filtered_df["issue_date"].dt.date >= start_date) &
-                (filtered_df["issue_date"].dt.date <= end_date)
+                filtered_df["issue_date"].dt.date.between(
+                    start_date, end_date
+                )
             ]
 
-            st.subheader("Filtered Invoice Results")
+    st.subheader(f"Showing {len(filtered_df)} invoices")
 
-            st.metric("Matching Invoices", len(filtered_df))
+    st.dataframe(
+        filtered_df,
+        use_container_width=True,
+        hide_index=True
+    )
 
-            st.dataframe(
-                filtered_df,
-                use_container_width=True
-            )
-
-            st.download_button(
-                "📥 Download Filtered Invoices",
-                data=filtered_df.to_csv(index=False).encode("utf-8"),
-                file_name="filtered_invoice_records.csv",
-                mime="text/csv"
-            )
-
-    if search_term and filtered_df.empty:
-        st.warning("No matching invoices found.")
+    st.download_button(
+        "⬇️ Download Invoice Records",
+        data=filtered_df.to_csv(index=False).encode("utf-8"),
+        file_name="invoice_records.csv",
+        mime="text/csv"
+    )
 
 
 # =====================================================
-# PAGE 3: INVOICE AGING
+# INVOICE AGING
 # =====================================================
 
 elif page == "Invoice Aging":
 
     st.title("⏳ Invoice Aging Analysis")
+    st.write("Understand how long overdue invoices have remained unpaid.")
 
     aging_df = df[df["status"] == "Overdue"].copy()
 
@@ -349,464 +414,488 @@ elif page == "Invoice Aging":
     ).dt.days
 
     aging_df = aging_df.dropna(subset=["days_overdue"])
+    aging_df = aging_df[aging_df["days_overdue"] >= 0]
 
-    aging_df["aging_category"] = pd.cut(
-        aging_df["days_overdue"],
-        bins=[-1, 30, 60, 90, float("inf")],
-        labels=[
-            "0-30 Days",
-            "31-60 Days",
-            "61-90 Days",
-            "90+ Days"
-        ]
-    )
+    if not aging_df.empty:
 
-    aging_summary = aging_df.groupby(
-        "aging_category",
-        observed=False
-    ).agg(
-        invoice_count=("invoice_id", "count"),
-        outstanding_amount=("total", "sum")
-    ).reset_index()
+        aging_df["aging_category"] = pd.cut(
+            aging_df["days_overdue"],
+            bins=[-1, 30, 60, 90, float("inf")],
+            labels=["0-30 Days", "31-60 Days", "61-90 Days", "90+ Days"]
+        )
 
-    col1, col2 = st.columns(2)
+        aging_summary = aging_df.groupby(
+            "aging_category",
+            observed=False
+        ).agg(
+            invoice_count=("invoice_id", "count"),
+            outstanding_amount=("total", "sum")
+        ).reset_index()
 
-    col1.metric("Overdue Invoices", len(aging_df))
+        c1, c2 = st.columns(2)
 
-    col2.metric(
-        "Total Overdue Amount",
-        f"₹{aging_df['total'].sum():,.2f}"
-    )
+        c1.metric("Overdue Invoices", len(aging_df))
+        c2.metric(
+            "Overdue Amount",
+            f"₹{aging_df['total'].sum():,.2f}"
+        )
 
-    st.subheader("Overdue Invoice Aging Summary")
+        st.subheader("Invoice Aging Categories")
+        st.dataframe(aging_summary, use_container_width=True)
 
-    st.dataframe(
-        aging_summary,
-        use_container_width=True
-    )
+        fig, ax = plt.subplots(figsize=(9, 4))
+        sns.barplot(
+            data=aging_summary,
+            x="aging_category",
+            y="outstanding_amount",
+            ax=ax
+        )
+        ax.set_xlabel("Aging Category")
+        ax.set_ylabel("Outstanding Amount (₹)")
+        ax.set_title("Outstanding Amount by Aging Category")
+        st.pyplot(fig)
+        plt.close(fig)
 
-    fig, ax = plt.subplots(figsize=(9, 5))
+        st.subheader("Overdue Invoice Details")
+        st.dataframe(aging_df, use_container_width=True)
 
-    sns.barplot(
-        data=aging_summary,
-        x="aging_category",
-        y="outstanding_amount",
-        ax=ax
-    )
+        st.download_button(
+            "⬇️ Download Aging Report",
+            data=aging_summary.to_csv(index=False).encode("utf-8"),
+            file_name="invoice_aging_report.csv",
+            mime="text/csv"
+        )
 
-    ax.set_title("Outstanding Amount by Invoice Aging")
-    ax.set_xlabel("Aging Category")
-    ax.set_ylabel("Outstanding Amount")
+        st.download_button(
+            "⬇️ Download Overdue Invoices",
+            data=aging_df.to_csv(index=False).encode("utf-8"),
+            file_name="overdue_invoices.csv",
+            mime="text/csv"
+        )
 
-    st.pyplot(fig)
-    plt.close(fig)
-
-    st.subheader("Overdue Invoice Details")
-
-    st.dataframe(
-        aging_df[
-            [
-                "invoice_id",
-                "client",
-                "due_date",
-                "days_overdue",
-                "total",
-                "aging_category"
-            ]
-        ],
-        use_container_width=True
-    )
-
-    st.download_button(
-        "📥 Download Invoice Aging Report",
-        data=aging_df.to_csv(index=False).encode("utf-8"),
-        file_name="invoice_aging_report.csv",
-        mime="text/csv"
-    )
+    else:
+        st.success("No overdue invoices found.")
 
 
 # =====================================================
-# PAGE 4: CLIENT RISK ANALYSIS
+# CLIENT RISK ANALYSIS
 # =====================================================
 
 elif page == "Client Risk Analysis":
 
     st.title("👥 Client Payment Risk Analysis")
 
-    col1, col2, col3 = st.columns(3)
+    st.write(
+        "Identify clients with frequent late payments "
+        "and overdue invoices."
+    )
 
-    col1.metric("Total Clients", len(client_risk))
+    c1, c2, c3 = st.columns(3)
 
-    col2.metric(
+    c1.metric("Total Clients", len(client_risk))
+    c2.metric(
         "High Risk Clients",
-        (client_risk["risk_category"] == "High Risk").sum()
+        (client_risk["risk_category"] == "High").sum()
     )
-
-    col3.metric(
+    c3.metric(
         "Medium Risk Clients",
-        (client_risk["risk_category"] == "Medium Risk").sum()
+        (client_risk["risk_category"] == "Medium").sum()
     )
 
-    st.subheader("Client Payment History")
+    st.divider()
+
+    st.subheader("Client Risk Summary")
 
     st.dataframe(
         client_risk.sort_values(
             "risk_rate",
             ascending=False
         ),
-        use_container_width=True
+        use_container_width=True,
+        hide_index=True
     )
 
-    st.subheader("Client Risk Distribution")
-
-    risk_counts = (
-        client_risk["risk_category"]
-        .value_counts()
-        .reset_index()
-    )
-
-    risk_counts.columns = [
-        "Risk Category",
-        "Number of Clients"
-    ]
-
-    fig, ax = plt.subplots(figsize=(8, 5))
+    fig, ax = plt.subplots(figsize=(10, 5))
 
     sns.barplot(
-        data=risk_counts,
-        x="Risk Category",
-        y="Number of Clients",
+        data=client_risk.sort_values("risk_rate", ascending=False),
+        x="client",
+        y="risk_rate",
         ax=ax
     )
 
-    ax.set_title("Number of Clients by Payment Risk")
-    ax.set_xlabel("Risk Category")
-    ax.set_ylabel("Number of Clients")
+    ax.set_title("Client Payment Risk Rate")
+    ax.set_xlabel("Client")
+    ax.set_ylabel("Risk Rate (%)")
+    ax.tick_params(axis="x", rotation=45)
 
     st.pyplot(fig)
     plt.close(fig)
 
-    highest_risk = client_risk.sort_values(
-        "risk_rate",
-        ascending=False
-    ).iloc[0]
-
-    st.subheader("Highest Historical Risk Client")
-
-    st.write(f"Client: **{highest_risk['client']}**")
-    st.write(f"Risk Rate: **{highest_risk['risk_rate']:.2f}%**")
-
-    st.caption(
-        "Historical risk is descriptive, not a model prediction. "
-        "Rates based on very few invoices may be unstable."
-    )
-
     st.download_button(
-        "📥 Download Client Risk Report",
+        "⬇️ Download Client Risk Report",
         data=client_risk.to_csv(index=False).encode("utf-8"),
         file_name="client_payment_risk_report.csv",
         mime="text/csv"
     )
 
+    st.caption(
+        "Risk rates are based on historical invoice statuses. "
+        "Clients with few invoices may have unstable risk rates."
+    )
+
 
 # =====================================================
-# PAGE 5: ML PREDICTION
+# ML PREDICTION
 # =====================================================
 
 elif page == "ML Prediction":
 
-    st.title("🤖 Invoice Payment Risk Prediction")
+    st.title("🤖 ML Payment Risk Prediction")
 
     st.write(
-        "Enter invoice information to estimate payment risk."
+        "Estimate payment risk for a new invoice using the trained model."
     )
 
-    client_options = sorted(
-        df["client"].dropna().unique().tolist()
-    )
-
-    with st.form("prediction_form"):
-
-        client = st.selectbox(
-            "Select Client",
-            client_options
+    if model is None:
+        st.error(
+            "Model file not found. Add invoice_risk_model.pkl "
+            "to your project repository."
         )
 
-        subtotal = st.number_input(
-            "Invoice Subtotal (₹)",
-            min_value=0.0,
-            value=4500.0
+    else:
+
+        st.info(
+            "This model is experimental and was trained on a small dataset. "
+            "Use predictions as decision support, not as a guarantee."
         )
 
-        tax_rate = st.number_input(
-            "Tax Rate",
-            min_value=0.0,
-            max_value=1.0,
-            value=0.05,
-            step=0.01
-        )
-
-        issue_date = st.date_input(
-            "Invoice Issue Date",
-            value=date.today()
-        )
-
-        due_date = st.date_input(
-            "Invoice Due Date",
-            value=date.today()
-        )
-
-        submitted = st.form_submit_button(
-            "Predict Payment Risk"
-        )
-
-    if submitted:
-
-        if due_date < issue_date:
-            st.error("Due date cannot be earlier than issue date.")
-
-        else:
-
-            tax = subtotal * tax_rate
-            total = subtotal + tax
-
-            input_data = pd.DataFrame([{
-                "client": client,
-                "subtotal": subtotal,
-                "tax_rate": tax_rate,
-                "total": total,
-                "issue_month": issue_date.month,
-                "issue_day": issue_date.day,
-                "issue_weekday": issue_date.weekday(),
-                "payment_period": (due_date - issue_date).days
-            }])
-
-            prediction = model.predict(input_data)[0]
-
-            probability = model.predict_proba(
-                input_data
-            )[0][1] * 100
-
-            st.divider()
-
-            st.subheader("Prediction Result")
+        with st.form("prediction_form"):
 
             col1, col2 = st.columns(2)
 
-            col1.metric(
-                "Invoice Total",
-                f"₹{total:,.2f}"
+            with col1:
+                client = st.selectbox(
+                    "Client",
+                    sorted(df["client"].dropna().unique().tolist())
+                )
+
+                subtotal = st.number_input(
+                    "Invoice Subtotal (₹)",
+                    min_value=0.0,
+                    value=4000.0,
+                    step=100.0
+                )
+
+                tax_rate = st.number_input(
+                    "Tax Rate",
+                    min_value=0.0,
+                    value=0.18,
+                    step=0.01,
+                    format="%.2f"
+                )
+
+                issue_date = st.date_input(
+                    "Invoice Issue Date",
+                    value=date.today()
+                )
+
+            with col2:
+                due_date = st.date_input(
+                    "Invoice Due Date",
+                    value=date.today()
+                )
+
+                payment_period = st.text_input(
+                    "Payment Period",
+                    value="Monthly"
+                )
+
+            submitted = st.form_submit_button(
+                "🔮 Predict Payment Risk"
             )
 
-            col2.metric(
-                "Risk Probability",
-                f"{probability:.2f}%"
-            )
+        if submitted:
 
-            if prediction == 1:
-                st.error("⚠️ High Payment Risk")
+            if due_date < issue_date:
+                st.error("Due date cannot be earlier than issue date.")
+
             else:
-                st.success("✅ Low Payment Risk")
 
-            st.caption(
-                "This is an experimental model trained on a small "
-                "dataset. Predictions and probabilities are not "
-                "production-validated."
-            )
+                total = subtotal + (subtotal * tax_rate)
+
+                input_data = pd.DataFrame([{
+                    "client": client,
+                    "subtotal": subtotal,
+                    "tax_rate": tax_rate,
+                    "total": total,
+                    "issue_month": issue_date.month,
+                    "issue_day": issue_date.day,
+                    "issue_weekday": issue_date.weekday(),
+                    "payment_period": payment_period
+                }])
+
+                try:
+                    prediction = model.predict(input_data)[0]
+
+                    if hasattr(model, "predict_proba"):
+                        probabilities = model.predict_proba(input_data)[0]
+                        risk_probability = float(probabilities[-1]) * 100
+                    else:
+                        risk_probability = None
+
+                    st.divider()
+                    st.subheader("Prediction Result")
+
+                    c1, c2 = st.columns(2)
+
+                    c1.metric(
+                        "Invoice Total",
+                        f"₹{total:,.2f}"
+                    )
+
+                    if risk_probability is not None:
+                        c2.metric(
+                            "Risk Probability",
+                            f"{risk_probability:.2f}%"
+                        )
+
+                    if int(prediction) == 1:
+                        st.error("⚠️ High Payment Risk")
+                        st.write(
+                            "Consider reviewing the client's payment history "
+                            "and following up before the due date."
+                        )
+                    else:
+                        st.success("✅ Lower Payment Risk")
+                        st.write(
+                            "The model predicts a lower payment risk "
+                            "for this invoice."
+                        )
+
+                except Exception as e:
+                    st.error(f"Prediction failed: {e}")
+                    st.warning(
+                        "Check that the input columns and category values "
+                        "match the features used during model training."
+                    )
 
 
 # =====================================================
-# PAGE 6: REPORTS
+# REPORTS
 # =====================================================
 
 elif page == "Reports":
 
-    st.title("📥 Invoice Reports")
+    st.title("📑 Invoice Reports")
 
-    st.subheader("Download All Invoice Records")
+    st.write("Download invoice analytics and business reports.")
+
+    st.subheader("CSV Reports")
 
     st.download_button(
-        "Download All Invoices (CSV)",
+        "⬇️ All Invoice Records",
         data=df.to_csv(index=False).encode("utf-8"),
-        file_name="invoice_records.csv",
+        file_name="all_invoice_records.csv",
         mime="text/csv"
     )
 
-    st.subheader("Download Overdue Invoices")
-
-    overdue_df = df[df["status"] == "Overdue"].copy()
-
     st.download_button(
-        "Download Overdue Invoices (CSV)",
-        data=overdue_df.to_csv(index=False).encode("utf-8"),
+        "⬇️ Overdue Invoice Report",
+        data=df[df["status"] == "Overdue"].to_csv(index=False).encode("utf-8"),
         file_name="overdue_invoices.csv",
         mime="text/csv"
     )
 
-    st.subheader("Download Client Risk Report")
-
     st.download_button(
-        "Download Client Risk (CSV)",
+        "⬇️ Client Risk Report",
         data=client_risk.to_csv(index=False).encode("utf-8"),
-        file_name="client_payment_risk_report.csv",
+        file_name="client_risk_report.csv",
         mime="text/csv"
     )
-
-    # PDF report generation
 
     st.divider()
 
     st.subheader("📄 PDF Invoice Analytics Report")
 
-    def generate_pdf():
+    def create_pdf_report():
 
         buffer = BytesIO()
 
         doc = SimpleDocTemplate(
             buffer,
-            pagesize=A4
+            pagesize=A4,
+            rightMargin=35,
+            leftMargin=35,
+            topMargin=35,
+            bottomMargin=35
         )
 
         styles = getSampleStyleSheet()
         elements = []
 
         elements.append(
-            Paragraph(
-                "Invoice Intelligence Report",
-                styles["Title"]
-            )
+            Paragraph("Invoice Intelligence Report", styles["Title"])
         )
-
-        elements.append(Spacer(1, 20))
-
-        data = [
-            ["Metric", "Value"],
-            ["Total Invoices", total_invoices],
-            ["Paid Invoices", paid_count],
-            ["Late Payments", late_count],
-            ["Overdue Invoices", overdue_count],
-            ["Total Invoice Value", f"Rs. {total_amount:,.2f}"],
-            ["Total Collected", f"Rs. {collected:,.2f}"],
-            ["Total Outstanding", f"Rs. {outstanding:,.2f}"]
-        ]
-
-        table = Table(
-            data,
-            colWidths=[250, 180]
-        )
-
-        table.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), colors.darkblue),
-            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-            ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
-            ("PADDING", (0, 0), (-1, -1), 8)
-        ]))
-
-        elements.append(table)
-        elements.append(Spacer(1, 20))
+        elements.append(Spacer(1, 15))
 
         elements.append(
             Paragraph(
-                "Client Payment Risk Summary",
-                styles["Heading2"]
+                f"Total Invoices: {total_invoices}",
+                styles["Normal"]
             )
         )
 
-        risk_data = [
-            ["Client", "Invoices", "Risk Rate", "Category"]
-        ]
+        elements.append(
+            Paragraph(
+                f"Total Invoice Value: ₹{total_amount:,.2f}",
+                styles["Normal"]
+            )
+        )
+
+        elements.append(
+            Paragraph(
+                f"Collected Amount: ₹{collected_amount:,.2f}",
+                styles["Normal"]
+            )
+        )
+
+        elements.append(
+            Paragraph(
+                f"Outstanding Amount: ₹{outstanding_amount:,.2f}",
+                styles["Normal"]
+            )
+        )
+
+        elements.append(
+            Paragraph(
+                f"Payment Risk Rate: {risk_rate:.2f}%",
+                styles["Normal"]
+            )
+        )
+
+        elements.append(Spacer(1, 20))
+        elements.append(
+            Paragraph("Client Payment Risk Summary", styles["Heading2"])
+        )
+
+        table_data = [[
+            "Client", "Invoices", "Late", "Overdue", "Risk %"
+        ]]
 
         for _, row in client_risk.iterrows():
-            risk_data.append([
-                str(row["client"]),
-                int(row["total_invoices"]),
-                f"{row['risk_rate']}%",
-                str(row["risk_category"])
+            table_data.append([
+                str(row["client"])[:22],
+                str(row["total_invoices"]),
+                str(row["late_payments"]),
+                str(row["overdue_payments"]),
+                f"{row['risk_rate']:.2f}%"
             ])
 
-        risk_table = Table(
-            risk_data,
-            colWidths=[180, 70, 80, 100],
+        table = Table(
+            table_data,
+            colWidths=[175, 65, 55, 65, 65],
             repeatRows=1
         )
 
-        risk_table.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), colors.darkblue),
+        table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#263B5E")),
             ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
             ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
+            ("ALIGN", (1, 0), (-1, -1), "CENTER"),
             ("PADDING", (0, 0), (-1, -1), 6),
             ("FONTSIZE", (0, 0), (-1, -1), 8)
         ]))
 
-        elements.append(risk_table)
-
+        elements.append(table)
         doc.build(elements)
 
         buffer.seek(0)
-
         return buffer.getvalue()
 
-    pdf_data = generate_pdf()
+    try:
+        pdf_data = create_pdf_report()
 
-    st.download_button(
-        "📥 Download Invoice Analytics PDF",
-        data=pdf_data,
-        file_name="invoice_analytics_report.pdf",
-        mime="application/pdf"
-    )
+        st.download_button(
+            "⬇️ Download PDF Analytics Report",
+            data=pdf_data,
+            file_name="invoice_analytics_report.pdf",
+            mime="application/pdf"
+        )
+
+    except Exception as e:
+        st.error(f"PDF generation failed: {e}")
 
 
 # =====================================================
-# PAGE 7: PAYMENT REMINDERS
+# PAYMENT REMINDERS
 # =====================================================
 
 elif page == "Payment Reminders":
 
     st.title("📧 Payment Reminder Generator")
 
-    reminder_df = df[
-        df["status"] == "Overdue"
-    ].copy()
+    st.write(
+        "Generate payment reminder messages for overdue invoices."
+    )
 
-    if not reminder_df.empty:
+    overdue_df = df[df["status"] == "Overdue"].copy()
+
+    if overdue_df.empty:
+
+        st.success("No overdue invoices available for reminders.")
+
+    else:
+
+        overdue_df["invoice_id"] = overdue_df["invoice_id"].astype(str)
 
         selected_invoice = st.selectbox(
             "Select Overdue Invoice",
-            reminder_df["invoice_id"].tolist()
+            overdue_df["invoice_id"].tolist()
         )
 
-        invoice = reminder_df[
-            reminder_df["invoice_id"] == selected_invoice
+        selected_row = overdue_df[
+            overdue_df["invoice_id"] == selected_invoice
         ].iloc[0]
 
-        client_name = invoice["client"]
-        invoice_id = invoice["invoice_id"]
-        amount = invoice["total"]
-        due_date = invoice["due_date"]
+        client_name = selected_row["client"]
+        invoice_amount = selected_row["total"]
+        due_date_value = selected_row["due_date"]
 
-        today = pd.Timestamp.today().normalize()
+        if pd.notna(due_date_value):
 
-        days_overdue = (today - due_date).days
+            days_overdue = (
+                pd.Timestamp.today().normalize() - due_date_value.normalize()
+            ).days
 
-        col1, col2, col3 = st.columns(3)
+            days_overdue = max(days_overdue, 0)
 
-        col1.metric("Client", client_name)
-        col2.metric("Invoice Amount", f"₹{amount:,.2f}")
-        col3.metric("Days Overdue", days_overdue)
+        else:
+            days_overdue = 0
+
+        c1, c2, c3 = st.columns(3)
+
+        c1.metric("Invoice ID", selected_invoice)
+        c2.metric("Invoice Amount", f"₹{invoice_amount:,.2f}")
+        c3.metric("Days Overdue", days_overdue)
+
+        st.divider()
 
         reminder_message = f"""
-Subject: Payment Reminder - Invoice {invoice_id}
+Subject: Payment Reminder – Invoice {selected_invoice}
 
 Dear {client_name},
 
+We hope you are doing well.
+
 This is a friendly reminder that payment for invoice
-{invoice_id}, amounting to ₹{amount:,.2f}, was due on
-{due_date.strftime('%d-%m-%Y')}.
+{selected_invoice}, amounting to ₹{invoice_amount:,.2f},
+is currently overdue.
 
-Our records indicate that this payment is still outstanding
-and is currently {days_overdue} days overdue.
+Due Date: {due_date_value.strftime('%d-%m-%Y') if pd.notna(due_date_value) else 'Not available'}
+Days Overdue: {days_overdue}
 
-Kindly arrange the payment at your earliest convenience.
+We kindly request you to arrange the payment at your earliest convenience.
 
 If you have already made the payment, please ignore this reminder.
 
@@ -825,15 +914,25 @@ Accounts Receivable Team
         )
 
         st.download_button(
-            "📥 Download Payment Reminder",
+            "⬇️ Download Reminder",
             data=reminder_message,
-            file_name=f"payment_reminder_{invoice_id}.txt",
+            file_name=f"payment_reminder_{selected_invoice}.txt",
             mime="text/plain"
         )
 
-    else:
-
-        st.success(
-            "No overdue invoices. Great payment performance!"
+        st.caption(
+            "This feature generates reminder messages for download. "
+            "It does not send emails automatically."
         )
 
+
+# =====================================================
+# FOOTER
+# =====================================================
+
+st.divider()
+
+st.caption(
+    "Invoice Intelligence | Invoice Analytics | "
+    "Payment Risk Analysis | ML Prediction"
+)
