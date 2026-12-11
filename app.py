@@ -1,69 +1,44 @@
+# =====================================================
+# DOWNLOADABLE INVOICE REPORTS
+# =====================================================
 
-# Invoice Aging Analysis
 st.divider()
-st.header("⏳ Invoice Aging Analysis")
+st.header("📥 Download Invoice Reports")
 
-# Convert dates
-df['due_date'] = pd.to_datetime(df['due_date'], errors='coerce')
+# 1. Download all invoice records
+st.subheader("All Invoice Records")
 
-# Select unpaid overdue invoices
-aging_df = df[df['status'] == 'Overdue'].copy()
+csv_data = df.to_csv(index=False).encode('utf-8')
 
-# Calculate overdue days as of today
-today = pd.Timestamp.today().normalize()
-
-aging_df['days_overdue'] = (
-    today - aging_df['due_date']
-).dt.days
-
-# Create aging categories
-aging_df['aging_category'] = pd.cut(
-    aging_df['days_overdue'],
-    bins=[-1, 30, 60, 90, float('inf')],
-    labels=['0-30 Days', '31-60 Days', '61-90 Days', '90+ Days']
+st.download_button(
+    label="Download All Invoices (CSV)",
+    data=csv_data,
+    file_name="invoice_records.csv",
+    mime="text/csv"
 )
 
-# Summary
-aging_summary = aging_df.groupby(
-    'aging_category',
-    observed=False
-).agg(
-    invoice_count=('invoice_id', 'count'),
-    outstanding_amount=('total', 'sum')
-).reset_index()
+# 2. Download overdue invoices
+st.subheader("Overdue Invoice Records")
 
-st.subheader("Overdue Invoice Aging Summary")
+overdue_df = df[df['status'] == 'Overdue'].copy()
 
-st.dataframe(
-    aging_summary,
-    use_container_width=True
+overdue_csv = overdue_df.to_csv(index=False).encode('utf-8')
+
+st.download_button(
+    label="Download Overdue Invoices (CSV)",
+    data=overdue_csv,
+    file_name="overdue_invoices.csv",
+    mime="text/csv"
 )
 
-# Chart
-fig, ax = plt.subplots(figsize=(9, 5))
+# 3. Download invoice aging report
+st.subheader("Invoice Aging Report")
 
-sns.barplot(
-    data=aging_summary,
-    x='aging_category',
-    y='outstanding_amount',
-    ax=ax
+aging_csv = aging_df.to_csv(index=False).encode('utf-8')
+
+st.download_button(
+    label="Download Invoice Aging Report (CSV)",
+    data=aging_csv,
+    file_name="invoice_aging_report.csv",
+    mime="text/csv"
 )
-
-ax.set_title("Outstanding Amount by Invoice Aging")
-ax.set_xlabel("Aging Category")
-ax.set_ylabel("Outstanding Amount")
-
-st.pyplot(fig)
-plt.close(fig)
-
-# Detailed overdue records
-st.subheader("Overdue Invoice Details")
-
-st.dataframe(
-    aging_df[
-        ['invoice_id', 'client', 'due_date',
-         'days_overdue', 'total', 'aging_category']
-    ],
-    use_container_width=True
-)
-
